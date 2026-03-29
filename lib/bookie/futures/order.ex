@@ -1,4 +1,4 @@
-defmodule Bookie.Order do
+defmodule Bookie.Futures.Order do
   @moduledoc """
   Order aggregate for position entry/exit.
 
@@ -25,7 +25,7 @@ defmodule Bookie.Order do
   no counterparty has matched.
   """
 
-  alias Bookie.Position
+  alias Bookie.Futures.Position
 
   defstruct [
     :id,

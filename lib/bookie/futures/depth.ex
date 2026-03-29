@@ -1,4 +1,4 @@
-defmodule Bookie.Depth do
+defmodule Bookie.Futures.Depth do
   @moduledoc """
   Aggregates order book data into depth chart format.
 

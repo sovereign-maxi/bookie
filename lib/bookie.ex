@@ -1,29 +1,30 @@
 defmodule Bookie do
   @moduledoc """
-  Stateless matching engine primitives: orders, positions, FIFO matching, depth aggregation, and fee calculation.
+  Stateless matching engine for spot and futures trading.
 
-  Bookie provides pure functions for P2P perpetual futures trading. No GenServers,
-  no ETS, no state management. The parent application manages all persistence
-  and process lifecycle.
+  Price-time priority matching with partial fills, depth aggregation,
+  and fee calculation. No GenServers, no ETS, no state management.
+  The parent application manages all persistence and process lifecycle.
 
-  ## Modules
+  ## Spot Trading (`Bookie.Spot.*`)
 
   | Module | Purpose |
   |--------|---------|
-  | `Bookie.Order` | Order creation, validation, state transitions |
-  | `Bookie.Position` | Position lifecycle, PnL, liquidation calculations |
-  | `Bookie.Matching` | FIFO P2P order matching |
-  | `Bookie.Depth` | Order book depth aggregation |
-  | `Bookie.Fee` | Fee calculation |
-  | `Bookie.Events` | Input/output event structs |
+  | `Bookie.Spot.Order` | Buy/sell orders (limit/market), state transitions |
+  | `Bookie.Spot.Matching` | Price-time priority matching, TIF, STP |
+  | `Bookie.Spot.Depth` | Order book depth aggregation |
+  | `Bookie.Spot.Fee` | Maker/taker fee calculation |
+  | `Bookie.Spot.Events` | Fill, resting, rejected event structs |
 
-  ## Event Pattern
+  ## Futures Trading (`Bookie.Futures.*`)
 
-  Functions return tagged tuples with event structs that the parent app
-  can act on (persist, broadcast, etc.):
-
-      {:matched, %OrderMatched{}, remaining_book}
-      {:resting, %OrderResting{}}
-      {:error, reason, %MatchingFailed{}, restored_book}
+  | Module | Purpose |
+  |--------|---------|
+  | `Bookie.Futures.Order` | Long/short orders, triggers, liquidation |
+  | `Bookie.Futures.Position` | Position lifecycle, PnL, liquidation |
+  | `Bookie.Futures.Matching` | P2P matching, slippage, sweeps |
+  | `Bookie.Futures.Depth` | Order book depth aggregation |
+  | `Bookie.Futures.Fee` | Taker fee calculation |
+  | `Bookie.Futures.Events` | Match, resting, liquidated event structs |
   """
 end

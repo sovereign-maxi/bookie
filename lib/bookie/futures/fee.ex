@@ -1,4 +1,4 @@
-defmodule Bookie.Fee do
+defmodule Bookie.Futures.Fee do
   @moduledoc """
   Fee calculation for trading.
 

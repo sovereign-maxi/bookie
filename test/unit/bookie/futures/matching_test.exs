@@ -1,7 +1,7 @@
-defmodule Bookie.MatchingTest do
+defmodule Bookie.Futures.MatchingTest do
   use ExUnit.Case, async: true
 
-  alias Bookie.Events.{
+  alias Bookie.Futures.Events.{
     OrderAmended,
     OrderExpired,
     OrderLiquidated,
@@ -10,7 +10,7 @@ defmodule Bookie.MatchingTest do
     OrderResting
   }
 
-  alias Bookie.{Matching, Order}
+  alias Bookie.Futures.{Matching, Order}
 
   @mark_price Decimal.new("100000")
 

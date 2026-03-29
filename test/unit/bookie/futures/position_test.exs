@@ -1,7 +1,7 @@
-defmodule Bookie.PositionTest do
+defmodule Bookie.Futures.PositionTest do
   use ExUnit.Case, async: true
 
-  alias Bookie.Position
+  alias Bookie.Futures.Position
 
   @entry_price Decimal.new("100000")
 

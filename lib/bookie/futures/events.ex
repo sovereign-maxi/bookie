@@ -1,4 +1,4 @@
-defmodule Bookie.Events do
+defmodule Bookie.Futures.Events do
   @moduledoc """
   Input and output event structs for Bookie.
 

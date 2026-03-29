@@ -1,7 +1,7 @@
-defmodule Bookie.DepthTest do
+defmodule Bookie.Futures.DepthTest do
   use ExUnit.Case, async: true
 
-  alias Bookie.Depth
+  alias Bookie.Futures.Depth
 
   describe "aggregate/2" do
     test "aggregates orders by price level" do

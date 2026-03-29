@@ -1,4 +1,4 @@
-defmodule Bookie.Matching do
+defmodule Bookie.Futures.Matching do
   @moduledoc """
   Price-time priority P2P order matching with partial fills.
 
@@ -30,7 +30,7 @@ defmodule Bookie.Matching do
   - Unmatched orders rest until matched, expired, or liquidated
   """
 
-  alias Bookie.Events.{
+  alias Bookie.Futures.Events.{
     MatchingFailed,
     OrderAmended,
     OrderExpired,
@@ -40,7 +40,7 @@ defmodule Bookie.Matching do
     OrderResting
   }
 
-  alias Bookie.{Fee, Order, Position}
+  alias Bookie.Futures.{Fee, Order, Position}
 
   # Max price slippage: 5% = 500 basis points
   @max_slippage_bps 500

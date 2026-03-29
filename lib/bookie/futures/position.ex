@@ -1,4 +1,4 @@
-defmodule Bookie.Position do
+defmodule Bookie.Futures.Position do
   @moduledoc """
   Position aggregate with pure calculation functions.
 

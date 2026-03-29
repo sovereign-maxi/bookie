@@ -1,7 +1,7 @@
-defmodule Bookie.OrderTest do
+defmodule Bookie.Futures.OrderTest do
   use ExUnit.Case, async: true
 
-  alias Bookie.Order
+  alias Bookie.Futures.Order
 
   @valid_pubkey "02abc123def456"
   @entry_price Decimal.new("100000")

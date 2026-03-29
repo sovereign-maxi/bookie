@@ -1,7 +1,7 @@
-defmodule Bookie.FeeTest do
+defmodule Bookie.Futures.FeeTest do
   use ExUnit.Case, async: true
 
-  alias Bookie.Fee
+  alias Bookie.Futures.Fee
 
   describe "calculate/1" do
     test "calculates 10 bps fee" do
