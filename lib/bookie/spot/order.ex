@@ -103,6 +103,7 @@ defmodule Bookie.Spot.Order do
        owner: owner,
        side: side,
        order_type: :market,
+       tif: :ioc,
        price: nil,
        quantity: quantity,
        remaining: quantity,

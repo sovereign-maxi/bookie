@@ -11,8 +11,8 @@ defmodule Bookie.Spot.Depth do
   def aggregate(book, opts \\ []) do
     levels = Keyword.get(opts, :levels, @default_levels)
 
-    bids = aggregate_side(Map.get(book, :bids, []), levels)
-    asks = aggregate_side(Map.get(book, :asks, []), levels)
+    bids = aggregate_side(Map.get(book, :bids, []), levels, :desc)
+    asks = aggregate_side(Map.get(book, :asks, []), levels, :asc)
 
     %{
       bids: bids,
@@ -21,20 +21,25 @@ defmodule Bookie.Spot.Depth do
     }
   end
 
-  defp aggregate_side(orders, max_levels) do
-    orders
-    |> Enum.group_by(& &1.price)
-    |> Enum.map(fn {price, orders_at_price} ->
-      %{
-        price: price,
-        quantity: Enum.reduce(orders_at_price, 0, &(&1.remaining + &2)),
-        order_count: length(orders_at_price)
-      }
-    end)
-    |> Enum.sort_by(& &1.price)
-    |> Enum.take(max_levels)
-    |> add_cumulative()
+  defp aggregate_side(orders, max_levels, direction) do
+    sorted =
+      orders
+      |> Enum.group_by(& &1.price)
+      |> Enum.map(fn {price, orders_at_price} ->
+        %{
+          price: price,
+          quantity: Enum.reduce(orders_at_price, 0, &(&1.remaining + &2)),
+          order_count: length(orders_at_price)
+        }
+      end)
+      |> sort_levels(direction)
+      |> Enum.take(max_levels)
+
+    add_cumulative(sorted)
   end
+
+  defp sort_levels(levels, :asc), do: Enum.sort_by(levels, & &1.price)
+  defp sort_levels(levels, :desc), do: Enum.sort_by(levels, &(-&1.price))
 
   defp add_cumulative(levels) do
     {result, _} =

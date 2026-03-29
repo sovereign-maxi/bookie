@@ -80,8 +80,10 @@ defmodule Bookie.Spot.Matching do
   def cancel_order(book_side, order_id) do
     case Enum.split_with(book_side, &(&1.id == order_id)) do
       {[order], rest} ->
-        {:ok, cancelled} = Order.cancel(order)
-        {cancelled, rest}
+        case Order.cancel(order) do
+          {:ok, cancelled} -> {cancelled, rest}
+          {:error, _} -> {nil, book_side}
+        end
 
       {[], _} ->
         {nil, book_side}
@@ -94,10 +96,10 @@ defmodule Bookie.Spot.Matching do
     {to_cancel, surviving} = Enum.split_with(book_side, &(&1.owner == owner))
 
     cancelled =
-      Enum.map(to_cancel, fn o ->
-        {:ok, c} = Order.cancel(o)
-        c
-      end)
+      to_cancel
+      |> Enum.map(&Order.cancel/1)
+      |> Enum.filter(&match?({:ok, _}, &1))
+      |> Enum.map(fn {:ok, c} -> c end)
 
     {cancelled, surviving}
   end

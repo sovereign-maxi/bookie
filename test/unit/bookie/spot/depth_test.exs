@@ -60,8 +60,8 @@ defmodule Bookie.Spot.DepthTest do
       result = Depth.aggregate(%{bids: bids, asks: []})
 
       cumulatives = Enum.map(result.bids, & &1.cumulative)
-      # Sorted by price ascending for bids (aggregate_side sorts by price)
-      assert cumulatives == [30_000, 50_000, 60_000]
+      # Sorted by price descending for bids (best bid first)
+      assert cumulatives == [10_000, 30_000, 60_000]
     end
 
     test "empty book returns empty lists" do
