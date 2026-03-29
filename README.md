@@ -19,23 +19,37 @@ end
 ## Overview
 
 ```
-+-----------------------------------------------------------------+
-|                            bookie                               |
-|                                                                 |
-|  +---------------------------+  +----------------------------+  |
-|  |          Spot             |  |         Futures            |  |
-|  |                           |  |                            |  |
-|  |  Order (limit/market)     |  |  Order (long/short/close)  |  |
-|  |  Matching (price-time)    |  |  Position (PnL, liq)       |  |
-|  |  Depth (aggregation)      |  |  Matching (P2P, slippage)  |  |
-|  |  Fee (maker/taker)        |  |  Depth (aggregation)       |  |
-|  |  Events (fill/rest/rej)   |  |  Fee (taker)               |  |
-|  |                           |  |  Events (match/liq/amend)  |  |
-|  +---------------------------+  +----------------------------+  |
-|                                                                 |
-|  Stateless -- the consuming app manages persistence,            |
-|  book storage, process lifecycle, and PubSub.                   |
-+-----------------------------------------------------------------+
+┌──────────────────────────────────────────────────────────────────────┐
+│                              bookie                                  │
+│                                                                      │
+│  Spot ─────────────────────────────────────────────────────────────  │
+│                                                                      │
+│  ┌───────────────┐  ┌────────────────┐  ┌──────────────────────────┐ │
+│  │     Order     │  │    Matching    │  │           Fee            │ │
+│  │(limit/market) │  │ (price-time)   │  │     (maker/taker)        │ │
+│  └───────────────┘  └────────────────┘  └──────────────────────────┘ │
+│                                                                      │
+│  ┌───────────────┐  ┌────────────────┐                               │
+│  │     Depth     │  │    Events      │                               │
+│  │(aggregation)  │  │(fill/rest/rej) │                               │
+│  └───────────────┘  └────────────────┘                               │
+│                                                                      │
+│  Futures ──────────────────────────────────────────────────────────  │
+│                                                                      │
+│  ┌───────────────┐  ┌────────────────┐  ┌──────────────────────────┐ │
+│  │     Order     │  │   Position     │  │        Matching          │ │
+│  │(long/short/   │  │  (PnL, liq)    │  │   (P2P, slippage)        │ │
+│  │ close)        │  │                │  │                          │ │
+│  └───────────────┘  └────────────────┘  └──────────────────────────┘ │
+│                                                                      │
+│  ┌───────────────┐  ┌────────────────┐  ┌──────────────────────────┐ │
+│  │     Depth     │  │      Fee       │  │         Events           │ │
+│  │(aggregation)  │  │   (taker)      │  │  (match/liq/amend)       │ │
+│  └───────────────┘  └────────────────┘  └──────────────────────────┘ │
+│                                                                      │
+│  Stateless -- the consuming app manages persistence,                 │
+│  book storage, process lifecycle, and PubSub.                        │
+└──────────────────────────────────────────────────────────────────────┘
 ```
 
 ## Modules
