@@ -131,10 +131,13 @@ defmodule Bookie.Spot.MatchingTest do
         resting_order(:sell, "bob", 100_000, 50_000)
       ]
 
-      assert {:matched, [%SpotFill{} = fill], nil, []} =
+      assert {:matched, [%SpotFill{} = fill], nil, remaining} =
                Matching.match(taker, asks, stp_owner: "alice")
 
       assert fill.maker_owner == "bob"
+      # Alice's order is preserved on the book (not consumed)
+      assert length(remaining) == 1
+      assert hd(remaining).owner == "alice"
     end
   end
 

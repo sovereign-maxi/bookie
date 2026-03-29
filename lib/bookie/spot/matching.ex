@@ -28,34 +28,55 @@ defmodule Bookie.Spot.Matching do
   @doc """
   Match a taker against the opposite book side.
 
-  Returns:
+  The `book_side` is sorted internally by price-time priority before matching.
+
+  ## Options
+
+  - `:stp_owner` — skip orders from this owner (self-trade prevention)
+
+  ## Returns
+
   - `{:matched, [SpotFill.t()], residual_order | nil, updated_book}` — fills occurred
   - `{:resting, SpotOrderResting.t()}` — no match, order rests (GTC limit only)
   - `{:rejected, SpotOrderRejected.t(), book}` — FOK/market with no liquidity
   """
+  @spec match(Order.t(), [Order.t()], keyword()) ::
+          {:matched, [Events.SpotFill.t()], Order.t() | nil, [Order.t()]}
+          | {:resting, Events.SpotOrderResting.t()}
+          | {:rejected, Events.SpotOrderRejected.t(), [Order.t()]}
   def match(%Order{} = taker, book_side, opts \\ []) do
     sorted = sort_book(book_side, taker.side)
     stp_owner = Keyword.get(opts, :stp_owner)
 
-    {fills, updated_taker, remaining_book} = walk_book(taker, sorted, stp_owner, [])
+    {fills, updated_taker, remaining_book, skipped} =
+      walk_book(taker, sorted, stp_owner, [], [])
 
-    handle_tif(taker, fills, updated_taker, remaining_book)
+    handle_tif(taker, fills, updated_taker, remaining_book, skipped, sorted)
   end
 
   @doc """
   Insert an order into a sorted book side maintaining price-time priority.
+
+  Returns the updated book side. The order must be in `:pending` or
+  `:partially_filled` state.
   """
+  @spec insert_order([Order.t()], Order.t()) :: [Order.t()] | {:error, atom()}
   def insert_order(book_side, %Order{side: :buy} = order) do
-    {:ok, resting} = Order.rest(order)
-    do_insert_bid(resting, book_side, [])
+    case Order.rest(order) do
+      {:ok, resting} -> do_insert_bid(resting, book_side, [])
+      error -> error
+    end
   end
 
   def insert_order(book_side, %Order{side: :sell} = order) do
-    {:ok, resting} = Order.rest(order)
-    do_insert_ask(resting, book_side, [])
+    case Order.rest(order) do
+      {:ok, resting} -> do_insert_ask(resting, book_side, [])
+      error -> error
+    end
   end
 
-  @doc "Cancel an order by ID. Returns {cancelled_order | nil, updated_book}."
+  @doc "Cancel an order by ID. Returns `{cancelled_order | nil, updated_book}`."
+  @spec cancel_order([Order.t()], String.t()) :: {Order.t() | nil, [Order.t()]}
   def cancel_order(book_side, order_id) do
     case Enum.split_with(book_side, &(&1.id == order_id)) do
       {[order], rest} ->
@@ -68,6 +89,7 @@ defmodule Bookie.Spot.Matching do
   end
 
   @doc "Cancel all orders from an owner."
+  @spec cancel_all([Order.t()], String.t()) :: {[Order.t()], [Order.t()]}
   def cancel_all(book_side, owner) do
     {to_cancel, surviving} = Enum.split_with(book_side, &(&1.owner == owner))
 
@@ -80,10 +102,15 @@ defmodule Bookie.Spot.Matching do
     {cancelled, surviving}
   end
 
-  @doc "Book summary: best bid, best ask, spread, liquidity."
+  @doc """
+  Book summary: best bid, best ask, spread, liquidity.
+
+  The book sides are sorted internally — no requirement on input order.
+  """
+  @spec book_summary(map()) :: map()
   def book_summary(book) do
-    bids = Map.get(book, :bids, [])
-    asks = Map.get(book, :asks, [])
+    bids = sort_book(Map.get(book, :bids, []), :sell)
+    asks = sort_book(Map.get(book, :asks, []), :buy)
 
     best_bid =
       case bids do
@@ -112,23 +139,23 @@ defmodule Bookie.Spot.Matching do
 
   # --- Private: Book Walking ---
 
-  defp walk_book(%Order{remaining: 0} = taker, book, _, fills) do
-    {Enum.reverse(fills), taker, book}
+  defp walk_book(%Order{remaining: 0} = taker, book, _, fills, skipped) do
+    {Enum.reverse(fills), taker, book, skipped}
   end
 
-  defp walk_book(%Order{} = taker, [], _, fills) do
-    {Enum.reverse(fills), taker, []}
+  defp walk_book(%Order{} = taker, [], _, fills, skipped) do
+    {Enum.reverse(fills), taker, [], skipped}
   end
 
-  defp walk_book(%Order{} = taker, [maker | rest], stp_owner, fills) do
+  defp walk_book(%Order{} = taker, [maker | rest], stp_owner, fills, skipped) do
     cond do
-      # Self-trade prevention
+      # Self-trade prevention — preserve the maker, skip it
       stp_owner != nil and maker.owner == stp_owner ->
-        walk_book(taker, rest, stp_owner, fills)
+        walk_book(taker, rest, stp_owner, fills, [maker | skipped])
 
       # Prices don't cross — done
       not prices_cross?(taker, maker) ->
-        {Enum.reverse(fills), taker, [maker | rest]}
+        {Enum.reverse(fills), taker, [maker | rest], skipped}
 
       true ->
         fill_qty = min(taker.remaining, maker.remaining)
@@ -150,14 +177,16 @@ defmodule Bookie.Spot.Matching do
         {:ok, updated_maker} = Order.fill(maker, fill_qty)
 
         new_book = if updated_maker.remaining > 0, do: [updated_maker | rest], else: rest
-        walk_book(updated_taker, new_book, stp_owner, [fill | fills])
+        walk_book(updated_taker, new_book, stp_owner, [fill | fills], skipped)
     end
   end
 
   # --- Private: TIF Handling ---
 
-  defp handle_tif(original_taker, [], _updated_taker, book) do
-    # No fills
+  # No fills at all
+  defp handle_tif(original_taker, [], _, remaining_book, skipped, _original_book) do
+    restored = restore_skipped(remaining_book, skipped)
+
     case original_taker.tif do
       :gtc when original_taker.order_type == :limit ->
         {:ok, resting} = Order.rest(original_taker)
@@ -165,33 +194,57 @@ defmodule Bookie.Spot.Matching do
 
       _ ->
         {:ok, rejected} = Order.reject(original_taker, :no_liquidity)
-        {:rejected, %Events.SpotOrderRejected{order: rejected, reason: :no_liquidity}, book}
+        {:rejected, %Events.SpotOrderRejected{order: rejected, reason: :no_liquidity}, restored}
     end
   end
 
-  defp handle_tif(_original, fills, %Order{remaining: 0} = _taker, book) do
-    # Fully filled
-    {:matched, fills, nil, book}
+  # Fully filled
+  defp handle_tif(_, fills, %Order{remaining: 0}, remaining_book, skipped, _original_book) do
+    restored = restore_skipped(remaining_book, skipped)
+    {:matched, fills, nil, restored}
   end
 
-  defp handle_tif(original_taker, fills, %Order{} = residual, book) do
-    # Partially filled
+  # Partially filled
+  defp handle_tif(
+         original_taker,
+         fills,
+         %Order{} = residual,
+         remaining_book,
+         skipped,
+         original_book
+       ) do
     case original_taker.tif do
       :fok ->
-        # FOK requires full fill — reject
+        # FOK requires full fill — reject and RESTORE original book
         {:ok, rejected} = Order.reject(original_taker, :insufficient_liquidity)
 
         {:rejected, %Events.SpotOrderRejected{order: rejected, reason: :insufficient_liquidity},
-         book}
+         restore_skipped(original_book, [])}
 
       :ioc ->
         # IOC — keep fills, discard remainder
-        {:matched, fills, nil, book}
+        restored = restore_skipped(remaining_book, skipped)
+        {:matched, fills, nil, restored}
 
       :gtc ->
         # GTC — keep fills, rest remainder
-        {:matched, fills, residual, book}
+        restored = restore_skipped(remaining_book, skipped)
+        {:matched, fills, residual, restored}
     end
+  end
+
+  # Re-insert skipped (STP) makers back into the book in their original positions.
+  # Since skipped orders were collected in reverse during walk, reverse them first.
+  defp restore_skipped(book, []), do: book
+
+  defp restore_skipped(book, skipped) do
+    Enum.reduce(Enum.reverse(skipped), book, fn order, acc ->
+      # Re-insert at the correct price-time position
+      case order.side do
+        :buy -> do_insert_bid(order, acc, [])
+        :sell -> do_insert_ask(order, acc, [])
+      end
+    end)
   end
 
   # --- Private: Price Crossing ---

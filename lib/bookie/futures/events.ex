@@ -34,7 +34,7 @@ defmodule Bookie.Futures.Events do
     defstruct [:orders, :mark_price]
 
     @type t :: %__MODULE__{
-            orders: [Bookie.Order.t()],
+            orders: [Bookie.Futures.Order.t()],
             mark_price: Decimal.t()
           }
   end
@@ -69,11 +69,11 @@ defmodule Bookie.Futures.Events do
 
     @type t :: %__MODULE__{
             trade_id: String.t(),
-            taker_order: Bookie.Order.t(),
-            maker_order: Bookie.Order.t(),
+            taker_order: Bookie.Futures.Order.t(),
+            maker_order: Bookie.Futures.Order.t(),
             match_price: Decimal.t(),
-            long_position: Bookie.Position.t(),
-            short_position: Bookie.Position.t(),
+            long_position: Bookie.Futures.Position.t(),
+            short_position: Bookie.Futures.Position.t(),
             stake: pos_integer(),
             taker_fee: non_neg_integer() | nil,
             maker_fee: non_neg_integer() | nil,
@@ -90,7 +90,7 @@ defmodule Bookie.Futures.Events do
     defstruct [:order]
 
     @type t :: %__MODULE__{
-            order: Bookie.Order.t()
+            order: Bookie.Futures.Order.t()
           }
   end
 
@@ -102,7 +102,7 @@ defmodule Bookie.Futures.Events do
     defstruct [:order]
 
     @type t :: %__MODULE__{
-            order: Bookie.Order.t()
+            order: Bookie.Futures.Order.t()
           }
   end
 
@@ -114,7 +114,7 @@ defmodule Bookie.Futures.Events do
     defstruct [:taker_order, :reason, :details]
 
     @type t :: %__MODULE__{
-            taker_order: Bookie.Order.t(),
+            taker_order: Bookie.Futures.Order.t(),
             reason: atom(),
             details: map() | nil
           }
@@ -128,7 +128,7 @@ defmodule Bookie.Futures.Events do
     defstruct [:order]
 
     @type t :: %__MODULE__{
-            order: Bookie.Order.t()
+            order: Bookie.Futures.Order.t()
           }
   end
 
@@ -140,7 +140,7 @@ defmodule Bookie.Futures.Events do
     defstruct [:order, :reason]
 
     @type t :: %__MODULE__{
-            order: Bookie.Order.t(),
+            order: Bookie.Futures.Order.t(),
             reason: atom()
           }
   end
@@ -153,8 +153,8 @@ defmodule Bookie.Futures.Events do
     defstruct [:old_order, :new_order]
 
     @type t :: %__MODULE__{
-            old_order: Bookie.Order.t(),
-            new_order: Bookie.Order.t()
+            old_order: Bookie.Futures.Order.t(),
+            new_order: Bookie.Futures.Order.t()
           }
   end
 end

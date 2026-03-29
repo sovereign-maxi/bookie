@@ -58,8 +58,6 @@ defmodule Bookie.Spot.FeeTest do
       sched = Fee.schedule()
       assert sched.taker_bps == 20
       assert sched.maker_bps == 10
-      assert sched.taker_percent == 20 / 100
-      assert sched.maker_percent == 10 / 100
       assert sched.min_fee == 1
     end
   end

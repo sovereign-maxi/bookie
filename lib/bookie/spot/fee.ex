@@ -38,8 +38,6 @@ defmodule Bookie.Spot.Fee do
     %{
       taker_bps: @default_taker_bps,
       maker_bps: @default_maker_bps,
-      taker_percent: @default_taker_bps / 100,
-      maker_percent: @default_maker_bps / 100,
       min_fee: @min_fee
     }
   end
