@@ -21,7 +21,7 @@ defmodule Bookie.Spot.Matching do
   - :fok — fill entirely or reject
   """
 
-  alias Bookie.Spot.{Events, Order}
+  alias Bookie.Spot.{Events, Fee, Order}
 
   # --- Public API ---
 
@@ -162,6 +162,8 @@ defmodule Bookie.Spot.Matching do
       true ->
         fill_qty = min(taker.remaining, maker.remaining)
 
+        fees = Fee.calculate(maker.price, fill_qty)
+
         fill = %Events.SpotFill{
           trade_id: generate_trade_id(),
           pair: taker.pair,
@@ -172,6 +174,8 @@ defmodule Bookie.Spot.Matching do
           side: taker.side,
           price: maker.price,
           quantity: fill_qty,
+          taker_fee: fees.taker_fee,
+          maker_fee: fees.maker_fee,
           timestamp: DateTime.utc_now()
         }
 

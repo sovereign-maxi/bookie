@@ -363,14 +363,31 @@ defmodule Bookie.Futures.Position do
   def recalculate_after_stake_change(%__MODULE__{state: :open} = position, delta) do
     new_stake = position.stake + delta
     new_leverage = div(position.size, new_stake)
-    new_liq_price = calculate_liquidation_price(position.entry_price, position.side, new_leverage)
 
-    {:ok,
-     %{
-       stake: new_stake,
-       leverage: new_leverage,
-       liquidation_price: new_liq_price
-     }}
+    cond do
+      new_stake < @min_stake ->
+        {:error, :stake_too_low}
+
+      new_stake > @max_stake ->
+        {:error, :stake_too_high}
+
+      new_leverage < @min_leverage ->
+        {:error, :leverage_too_low}
+
+      new_leverage > @max_leverage ->
+        {:error, :leverage_too_high}
+
+      true ->
+        new_liq_price =
+          calculate_liquidation_price(position.entry_price, position.side, new_leverage)
+
+        {:ok,
+         %{
+           stake: new_stake,
+           leverage: new_leverage,
+           liquidation_price: new_liq_price
+         }}
+    end
   end
 
   def recalculate_after_stake_change(%__MODULE__{state: state}, _delta) do

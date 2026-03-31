@@ -1613,12 +1613,12 @@ defmodule Bookie.Futures.MatchingTest do
       assert Decimal.equal?(metrics.mid_price, Decimal.new("100000"))
       assert metrics.total_liquidity == 40_000
       # Imbalance: (30_000 - 10_000) / 40_000 = 0.5
-      assert metrics.imbalance == 0.5
+      assert Decimal.equal?(metrics.imbalance, Decimal.new("0.5"))
     end
 
     test "empty book has zero imbalance" do
       metrics = Matching.book_metrics(%{bids: [], asks: []})
-      assert metrics.imbalance == 0.0
+      assert Decimal.equal?(metrics.imbalance, Decimal.new(0))
       assert metrics.mid_price == nil
       assert metrics.total_liquidity == 0
     end
@@ -1630,7 +1630,7 @@ defmodule Bookie.Futures.MatchingTest do
       }
 
       metrics = Matching.book_metrics(book)
-      assert metrics.imbalance == 1.0
+      assert Decimal.equal?(metrics.imbalance, Decimal.new(1))
     end
 
     test "ask-heavy book has negative imbalance" do
@@ -1640,7 +1640,7 @@ defmodule Bookie.Futures.MatchingTest do
       }
 
       metrics = Matching.book_metrics(book)
-      assert metrics.imbalance == -1.0
+      assert Decimal.equal?(metrics.imbalance, Decimal.new(-1))
     end
   end
 end

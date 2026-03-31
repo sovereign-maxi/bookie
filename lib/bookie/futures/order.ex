@@ -310,6 +310,9 @@ defmodule Bookie.Futures.Order do
       fill_amount <= 0 ->
         {:error, :invalid_fill_amount}
 
+      fill_amount < @min_stake ->
+        {:error, :fill_below_minimum}
+
       new_remaining < 0 ->
         {:error, :fill_exceeds_remaining}
 

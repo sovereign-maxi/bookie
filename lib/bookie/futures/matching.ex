@@ -249,10 +249,14 @@ defmodule Bookie.Futures.Matching do
   """
   @spec calculate_slippage_bps(Decimal.t(), Decimal.t()) :: non_neg_integer()
   def calculate_slippage_bps(match_price, mark_price) do
-    diff = Decimal.abs(Decimal.sub(match_price, mark_price))
-    ratio = Decimal.div(diff, mark_price)
-    bps = Decimal.mult(ratio, Decimal.new(10_000))
-    Decimal.to_integer(Decimal.round(bps, 0))
+    if Decimal.equal?(mark_price, Decimal.new(0)) do
+      0
+    else
+      diff = Decimal.abs(Decimal.sub(match_price, mark_price))
+      ratio = Decimal.div(diff, mark_price)
+      bps = Decimal.mult(ratio, Decimal.new(10_000))
+      Decimal.to_integer(Decimal.round(bps, 0))
+    end
   end
 
   @doc """
@@ -295,10 +299,10 @@ defmodule Bookie.Futures.Matching do
     {to_cancel, surviving} = Enum.split_with(book_side, &(&1.pubkey == pubkey))
 
     cancelled =
-      Enum.map(to_cancel, fn order ->
-        {:ok, c} = Order.cancel(order)
-        c
-      end)
+      to_cancel
+      |> Enum.map(&Order.cancel/1)
+      |> Enum.filter(&match?({:ok, _}, &1))
+      |> Enum.map(fn {:ok, c} -> c end)
 
     {cancelled, surviving}
   end
@@ -508,9 +512,12 @@ defmodule Bookie.Futures.Matching do
 
     imbalance =
       if total_liquidity > 0 do
-        (summary.bid_liquidity - summary.ask_liquidity) / total_liquidity
+        Decimal.div(
+          Decimal.new(summary.bid_liquidity - summary.ask_liquidity),
+          Decimal.new(total_liquidity)
+        )
       else
-        0.0
+        Decimal.new(0)
       end
 
     Map.merge(summary, %{
@@ -561,8 +568,8 @@ defmodule Bookie.Futures.Matching do
       prices: Enum.map(fills, & &1.match_price) |> Enum.uniq(),
       makers: Enum.map(fills, & &1.maker_order.pubkey) |> Enum.uniq(),
       avg_price: average_fill_price(fills),
-      min_price: fills |> Enum.map(& &1.match_price) |> Enum.min_by(&Decimal.to_float/1),
-      max_price: fills |> Enum.map(& &1.match_price) |> Enum.max_by(&Decimal.to_float/1)
+      min_price: fills |> Enum.map(& &1.match_price) |> Enum.min(Decimal),
+      max_price: fills |> Enum.map(& &1.match_price) |> Enum.max(Decimal)
     }
   end
 
@@ -795,24 +802,30 @@ defmodule Bookie.Futures.Matching do
     end
   end
 
-  # Sort book side by price-time priority
+  # Sort book side by price-time priority using Decimal.compare (no float conversion).
   defp sort_book_side(book, :open_long) do
     # Taker is long, matching against asks: lowest price first, then FIFO
-    Enum.sort_by(book, fn order ->
-      price = if order.entry_price, do: Decimal.to_float(order.entry_price), else: 0.0
-      {price, order.created_at}
+    Enum.sort(book, fn a, b ->
+      compare_price_time(a, b, :asc)
     end)
   end
 
   defp sort_book_side(book, :open_short) do
     # Taker is short, matching against bids: highest price first, then FIFO
-    Enum.sort_by(
-      book,
-      fn order ->
-        price = if order.entry_price, do: Decimal.to_float(order.entry_price), else: 0.0
-        {-price, order.created_at}
-      end
-    )
+    Enum.sort(book, fn a, b ->
+      compare_price_time(a, b, :desc)
+    end)
+  end
+
+  defp compare_price_time(a, b, direction) do
+    a_price = a.entry_price || Decimal.new(0)
+    b_price = b.entry_price || Decimal.new(0)
+
+    case Decimal.compare(a_price, b_price) do
+      :eq -> DateTime.compare(a.created_at, b.created_at) != :gt
+      :lt -> direction == :asc
+      :gt -> direction == :desc
+    end
   end
 
   # Find next eligible maker (handles self-matches and expired orders)
@@ -956,34 +969,24 @@ defmodule Bookie.Futures.Matching do
   end
 
   defp should_insert_before?(order, existing, :bids) do
-    order_price = if order.entry_price, do: Decimal.to_float(order.entry_price), else: 0.0
-    existing_price = if existing.entry_price, do: Decimal.to_float(existing.entry_price), else: 0.0
+    op = order.entry_price || Decimal.new(0)
+    ep = existing.entry_price || Decimal.new(0)
 
-    cond do
-      order_price > existing_price ->
-        true
-
-      order_price == existing_price ->
-        DateTime.compare(order.created_at, existing.created_at) == :lt
-
-      true ->
-        false
+    case Decimal.compare(op, ep) do
+      :gt -> true
+      :eq -> DateTime.compare(order.created_at, existing.created_at) == :lt
+      :lt -> false
     end
   end
 
   defp should_insert_before?(order, existing, :asks) do
-    order_price = if order.entry_price, do: Decimal.to_float(order.entry_price), else: 0.0
-    existing_price = if existing.entry_price, do: Decimal.to_float(existing.entry_price), else: 0.0
+    op = order.entry_price || Decimal.new(0)
+    ep = existing.entry_price || Decimal.new(0)
 
-    cond do
-      order_price < existing_price ->
-        true
-
-      order_price == existing_price ->
-        DateTime.compare(order.created_at, existing.created_at) == :lt
-
-      true ->
-        false
+    case Decimal.compare(op, ep) do
+      :lt -> true
+      :eq -> DateTime.compare(order.created_at, existing.created_at) == :lt
+      :gt -> false
     end
   end
 
@@ -1000,7 +1003,10 @@ defmodule Bookie.Futures.Matching do
         Keyword.get(changes, :entry_price) != order.entry_price
 
     if price_changed do
-      before ++ after_ ++ [amended]
+      # Price changed — remove from old position, re-insert at correct price-time position.
+      book_without = before ++ after_
+      side = if order.order_side == :open_long, do: :bids, else: :asks
+      insert_sorted(book_without, amended, side)
     else
       before ++ [amended | after_]
     end
@@ -1106,12 +1112,16 @@ defmodule Bookie.Futures.Matching do
   defp average_fill_price(fills) do
     total_filled = Enum.reduce(fills, 0, fn f, acc -> acc + f.stake end)
 
-    weighted_sum =
-      Enum.reduce(fills, Decimal.new(0), fn f, acc ->
-        Decimal.add(acc, Decimal.mult(f.match_price, Decimal.new(f.stake)))
-      end)
+    if total_filled == 0 do
+      nil
+    else
+      weighted_sum =
+        Enum.reduce(fills, Decimal.new(0), fn f, acc ->
+          Decimal.add(acc, Decimal.mult(f.match_price, Decimal.new(f.stake)))
+        end)
 
-    Decimal.div(weighted_sum, Decimal.new(total_filled))
+      Decimal.div(weighted_sum, Decimal.new(total_filled))
+    end
   end
 
   # --- Serialization Helpers ---
@@ -1189,14 +1199,21 @@ defmodule Bookie.Futures.Matching do
 
   defp parse_decimal(nil), do: nil
   defp parse_decimal(%Decimal{} = d), do: d
-  defp parse_decimal(s) when is_binary(s), do: Decimal.new(s)
+
+  defp parse_decimal(s) when is_binary(s) do
+    Decimal.new(s)
+  rescue
+    Decimal.Error -> nil
+  end
 
   defp parse_datetime(nil), do: nil
   defp parse_datetime(%DateTime{} = dt), do: dt
 
   defp parse_datetime(s) when is_binary(s) do
-    {:ok, dt, _} = DateTime.from_iso8601(s)
-    dt
+    case DateTime.from_iso8601(s) do
+      {:ok, dt, _} -> dt
+      {:error, _} -> nil
+    end
   end
 
   defp to_existing_atom(s) when is_binary(s), do: String.to_existing_atom(s)

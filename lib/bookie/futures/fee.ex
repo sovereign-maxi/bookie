@@ -44,11 +44,11 @@ defmodule Bookie.Futures.Fee do
   @doc """
   Returns the current fee schedule.
   """
-  @spec schedule() :: %{taker_fee_bps: 10, taker_fee_percent: float(), min_fee: 10}
+  @spec schedule() :: %{taker_fee_bps: 10, taker_fee_percent: String.t(), min_fee: 10}
   def schedule do
     %{
       taker_fee_bps: @taker_fee_bps,
-      taker_fee_percent: @taker_fee_bps / 100,
+      taker_fee_percent: "0.10",
       min_fee: @min_fee
     }
   end
