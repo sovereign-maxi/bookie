@@ -65,7 +65,7 @@ defmodule Bookie.Futures.Order do
           order_type: order_type(),
           leverage: pos_integer() | nil,
           stake: pos_integer() | nil,
-          remaining: pos_integer() | nil,
+          remaining: non_neg_integer() | nil,
           entry_price: Decimal.t() | nil,
           liquidation_price: Decimal.t() | nil,
           trigger_price: Decimal.t() | nil,
