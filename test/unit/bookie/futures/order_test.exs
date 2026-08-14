@@ -406,6 +406,45 @@ defmodule Bookie.Futures.OrderTest do
                  entry_price: @entry_price
                )
     end
+
+    test "rejects market order without explicit :ioc time in force" do
+      assert {:error, :market_order_must_be_ioc} =
+               Order.new(
+                 pubkey: @valid_pubkey,
+                 order_side: :open_long,
+                 order_type: :market,
+                 stake: 10_000,
+                 leverage: 100
+               )
+    end
+
+    test "rejects market order with non-IOC time in force" do
+      assert {:error, :market_order_must_be_ioc} =
+               Order.new(
+                 pubkey: @valid_pubkey,
+                 order_side: :open_long,
+                 order_type: :market,
+                 time_in_force: :fok,
+                 stake: 10_000,
+                 leverage: 100
+               )
+    end
+
+    test "accepts market order with explicit :ioc time in force" do
+      assert {:ok, order} =
+               Order.new(
+                 pubkey: @valid_pubkey,
+                 order_side: :open_long,
+                 order_type: :market,
+                 time_in_force: :ioc,
+                 stake: 10_000,
+                 leverage: 100
+               )
+
+      assert order.order_type == :market
+      assert order.time_in_force == :ioc
+      assert order.entry_price == nil
+    end
   end
 
   describe "trigger orders" do

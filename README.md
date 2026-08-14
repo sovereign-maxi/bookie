@@ -4,6 +4,8 @@ The house always wins.
 
 Stateless matching engine primitives for spot and futures trading: price-time priority matching with partial fills, order lifecycle, depth aggregation, and fee calculation. No GenServers, no ETS, no state management. The parent application manages all persistence and process lifecycle.
 
+Source: [github.com/sovereign-maxi/bookie](https://github.com/sovereign-maxi/bookie)
+
 ## Installation
 
 Add `bookie` to your dependencies in `mix.exs`:
@@ -298,4 +300,4 @@ end
 
 ## License
 
-MIT
+MIT. See [LICENSE](LICENSE).

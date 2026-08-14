@@ -42,6 +42,8 @@ defmodule Bookie.Futures.Matching do
 
   alias Bookie.Futures.{Fee, Order, Position}
 
+  require Logger
+
   # Max price slippage: 5% = 500 basis points
   @max_slippage_bps 500
 
@@ -87,7 +89,7 @@ defmodule Bookie.Futures.Matching do
 
     case taker.time_in_force do
       :post_only ->
-        handle_post_only(taker, sorted_book, now_fn)
+        handle_post_only(taker, sorted_book, mark_price, now_fn)
 
       :fok ->
         handle_fok(taker, sorted_book, mark_price, opts)
@@ -605,9 +607,10 @@ defmodule Bookie.Futures.Matching do
 
   # --- Private Functions ---
 
-  # Post-only: reject if any match would occur
-  defp handle_post_only(taker, sorted_book, now_fn) do
-    if has_eligible_match?(taker, sorted_book, now_fn) do
+  # Post-only: reject only if the order would actually match — an eligible maker
+  # must cross the taker's limit and pass the slippage check, mirroring the walk.
+  defp handle_post_only(taker, sorted_book, mark_price, now_fn) do
+    if would_match?(taker, sorted_book, mark_price, now_fn) do
       {:rejected, %OrderRejected{order: taker, reason: :would_match}, sorted_book}
     else
       {:ok, resting_order} = Order.rest(taker)
@@ -622,8 +625,13 @@ defmodule Bookie.Futures.Matching do
 
     if available >= taker.remaining do
       case walk_book(taker, sorted_book, mark_price, opts, []) do
-        {:ok, fills, _residual, remaining_book} ->
+        {:ok, fills, nil, remaining_book} ->
           {:matched, fills, nil, remaining_book}
+
+        {:ok, _fills, %Order{}, _remaining_book} ->
+          # The walk could not consume the full taker (dust gap, mid-walk error).
+          # FOK is all-or-nothing: discard the fills and leave the book untouched.
+          {:rejected, %OrderRejected{order: taker, reason: :insufficient_liquidity}, sorted_book}
 
         {:error, reason, event, restored_book} ->
           {:error, reason, event, restored_book}
@@ -672,79 +680,135 @@ defmodule Bookie.Futures.Matching do
   end
 
   # Walk the book, producing fills until taker is consumed or book is exhausted
-  defp walk_book(%Order{remaining: 0}, book, _mark_price, _opts, fills) do
-    {:ok, Enum.reverse(fills), nil, book}
+  defp walk_book(taker, book, mark_price, opts, fills),
+    do: walk_book(taker, book, mark_price, opts, fills, [])
+
+  defp walk_book(%Order{remaining: 0} = taker, book, _mark_price, _opts, fills, skipped) do
+    {:ok, Enum.reverse(fills), nil, restore_skipped(book, skipped, taker)}
   end
 
-  defp walk_book(taker, [], _mark_price, _opts, fills) do
+  defp walk_book(taker, [], _mark_price, _opts, fills, skipped) do
+    book = restore_skipped([], skipped, taker)
+
     if fills == [] do
-      {:ok, [], taker, []}
+      {:ok, [], taker, book}
     else
-      {:ok, Enum.reverse(fills), taker, []}
+      {:ok, Enum.reverse(fills), taker, book}
     end
   end
 
-  defp walk_book(taker, book, mark_price, opts, fills) do
+  defp walk_book(taker, book, mark_price, opts, fills, skipped) do
     stp_mode = Keyword.get(opts, :stp_mode, :skip)
     now_fn = Keyword.get(opts, :now_fn, &DateTime.utc_now/0)
 
     case find_next_eligible(taker, book, stp_mode, now_fn) do
       {:found, maker, remaining} ->
-        walk_with_maker(taker, maker, remaining, mark_price, opts, fills)
+        walk_with_maker(taker, maker, remaining, mark_price, opts, fills, skipped)
 
       {:self_match_reject, remaining} ->
+        book = restore_skipped(remaining, skipped, taker)
+
         if fills == [] do
-          {:ok, [], taker, remaining}
+          {:ok, [], taker, book}
         else
-          {:ok, Enum.reverse(fills), taker, remaining}
+          {:ok, Enum.reverse(fills), taker, book}
         end
 
       :no_match ->
-        finish_walk(fills, taker, book)
+        finish_walk(fills, taker, restore_skipped(book, skipped, taker))
     end
   end
 
-  defp walk_with_maker(taker, maker, remaining, mark_price, opts, fills) do
+  defp walk_with_maker(taker, maker, remaining, mark_price, opts, fills, skipped) do
     match_price = maker.entry_price || mark_price
 
-    # Market orders skip slippage checks
-    if Order.market?(taker) do
-      try_fill(taker, maker, match_price, remaining, mark_price, opts, fills)
-    else
-      case check_slippage(match_price, mark_price) do
-        :ok ->
-          try_fill(taker, maker, match_price, remaining, mark_price, opts, fills)
+    cond do
+      # Market orders skip limit and slippage checks
+      Order.market?(taker) ->
+        try_fill(taker, maker, match_price, remaining, mark_price, opts, fills, skipped)
 
-        {:error, :price_slippage_too_high, _details} ->
-          walk_book(taker, remaining, mark_price, opts, fills)
-      end
+      # Limit orders never fill past their limit. The book is sorted
+      # best-price-first, so once a maker does not cross, no deeper maker
+      # will either — stop the walk with the book left intact.
+      not prices_cross?(taker, match_price) ->
+        book =
+          remaining
+          |> insert_sorted(maker, opposite_book_side(taker))
+          |> restore_skipped(skipped, taker)
+
+        finish_walk(fills, taker, book)
+
+      true ->
+        case check_slippage(match_price, mark_price) do
+          :ok ->
+            try_fill(taker, maker, match_price, remaining, mark_price, opts, fills, skipped)
+
+          {:error, :price_slippage_too_high, _details} ->
+            # Skip this maker but keep it on the book
+            walk_book(taker, remaining, mark_price, opts, fills, [maker | skipped])
+        end
     end
   end
 
-  defp try_fill(taker, maker, match_price, remaining, mark_price, opts, fills) do
+  defp try_fill(taker, maker, match_price, remaining, mark_price, opts, fills, skipped) do
     case execute_fill(taker, maker, match_price, opts) do
       {:ok, event, updated_taker, updated_maker} ->
         new_remaining = maybe_return_maker(updated_maker, remaining)
-        walk_book(updated_taker, new_remaining, mark_price, opts, [event | fills])
+        walk_book(updated_taker, new_remaining, mark_price, opts, [event | fills], skipped)
 
       {:error, :fill_below_minimum} ->
-        # Skip this maker — fill would create a dust position
-        walk_book(taker, remaining, mark_price, opts, fills)
+        # Fill would create a dust position — skip this maker but keep it on the book
+        walk_book(taker, remaining, mark_price, opts, fills, [maker | skipped])
 
       {:error, reason} ->
-        handle_fill_error(taker, maker, remaining, fills, reason)
+        handle_fill_error(taker, maker, remaining, fills, skipped, reason)
     end
   end
 
   defp maybe_return_maker(%Order{remaining: 0}, remaining), do: remaining
   defp maybe_return_maker(updated_maker, remaining), do: [updated_maker | remaining]
 
-  defp handle_fill_error(taker, maker, remaining, [] = _fills, reason) do
-    {:error, reason, %MatchingFailed{taker_order: taker, reason: reason}, [maker | remaining]}
+  defp handle_fill_error(taker, maker, remaining, [] = _fills, skipped, reason) do
+    book =
+      remaining
+      |> insert_sorted(maker, opposite_book_side(taker))
+      |> restore_skipped(skipped, taker)
+
+    {:error, reason, %MatchingFailed{taker_order: taker, reason: reason}, book}
   end
 
-  defp handle_fill_error(taker, maker, remaining, fills, _reason) do
-    {:ok, Enum.reverse(fills), taker, [maker | remaining]}
+  defp handle_fill_error(taker, maker, remaining, fills, skipped, reason) do
+    Logger.warning(
+      "Matching: committed #{length(fills)} fill(s) for taker #{taker.id} " <>
+        "before error: #{inspect(reason)}"
+    )
+
+    book =
+      remaining
+      |> insert_sorted(maker, opposite_book_side(taker))
+      |> restore_skipped(skipped, taker)
+
+    {:ok, Enum.reverse(fills), taker, book}
+  end
+
+  # Limit-price check: a limit taker never fills past its own entry price.
+  # Market orders (and orders without a limit price) always cross.
+  defp prices_cross?(%Order{order_type: :market}, _match_price), do: true
+  defp prices_cross?(%Order{entry_price: nil}, _match_price), do: true
+
+  defp prices_cross?(%Order{order_side: :open_long, entry_price: limit}, match_price),
+    do: Decimal.compare(match_price, limit) != :gt
+
+  defp prices_cross?(%Order{order_side: :open_short, entry_price: limit}, match_price),
+    do: Decimal.compare(match_price, limit) != :lt
+
+  # Re-inserts skipped makers into the book at their price-time positions.
+  # Skipped makers never matched — they must not silently disappear from the book.
+  defp restore_skipped(book, [], _taker), do: book
+
+  defp restore_skipped(book, skipped, taker) do
+    side = opposite_book_side(taker)
+    Enum.reduce(skipped, book, fn order, acc -> insert_sorted(acc, order, side) end)
   end
 
   defp finish_walk([], taker, book), do: {:ok, [], taker, book}
@@ -874,9 +938,17 @@ defmodule Bookie.Futures.Matching do
     {:self_match_reject, remaining}
   end
 
-  # Check if any eligible match exists (for post-only)
-  defp has_eligible_match?(taker, book, now_fn) do
-    find_next_eligible(taker, book, :skip, now_fn) != :no_match
+  # Check if the taker would actually fill against any maker (for post-only):
+  # mirrors the walk — non-self, non-expired, crossing the limit, within slippage.
+  defp would_match?(taker, book, mark_price, now_fn) do
+    Enum.any?(book, fn maker ->
+      match_price = maker.entry_price || mark_price
+
+      maker.pubkey != taker.pubkey and
+        not Order.expired?(maker, now_fn.()) and
+        prices_cross?(taker, match_price) and
+        slippage_ok?(maker, mark_price)
+    end)
   end
 
   # Sum available liquidity for FOK pre-check
@@ -887,9 +959,12 @@ defmodule Bookie.Futures.Matching do
   end
 
   defp eligible_liquidity(taker, maker, mark_price, now_fn) do
+    match_price = maker.entry_price || mark_price
+
     cond do
       maker.pubkey == taker.pubkey -> 0
       Order.expired?(maker, now_fn.()) -> 0
+      not prices_cross?(taker, match_price) -> 0
       not slippage_ok?(maker, mark_price) -> 0
       true -> maker.remaining
     end

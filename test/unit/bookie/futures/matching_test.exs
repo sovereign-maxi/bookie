@@ -203,7 +203,9 @@ defmodule Bookie.Futures.MatchingTest do
 
   describe "price-time priority" do
     test "long taker matches lowest-priced ask first" do
-      {:ok, taker} = make_order(:open_long, "alice", stake: 10_000)
+      # Limit covers both asks (limit orders never fill past their price)
+      {:ok, taker} =
+        make_order(:open_long, "alice", stake: 10_000, entry_price: Decimal.new("100200"))
 
       # Bob has higher price, Charlie has lower price
       book = [
@@ -270,7 +272,9 @@ defmodule Bookie.Futures.MatchingTest do
     end
 
     test "multi-fill across price levels" do
-      {:ok, taker} = make_order(:open_long, "alice", stake: 20_000)
+      # Limit covers both asks (limit orders never fill past their price)
+      {:ok, taker} =
+        make_order(:open_long, "alice", stake: 20_000, entry_price: Decimal.new("100200"))
 
       book = [
         rest_order(:open_short, "bob", stake: 10_000, entry_price: Decimal.new("100200")),
@@ -439,6 +443,187 @@ defmodule Bookie.Futures.MatchingTest do
       book = [rest_order(:open_short, "bob", entry_price: Decimal.new("90000"))]
 
       assert {:resting, %OrderResting{}} = Matching.match(taker, book, @mark_price)
+    end
+  end
+
+  # --- Limit Price Enforcement ---
+
+  describe "limit price enforcement" do
+    test "long taker does not fill above its limit" do
+      {:ok, taker} = make_order(:open_long, "alice", entry_price: @mark_price)
+
+      # Maker is 3% above mark — inside the slippage band, beyond the limit
+      book = [rest_order(:open_short, "bob", entry_price: Decimal.new("103000"))]
+
+      assert {:resting, %OrderResting{}} = Matching.match(taker, book, @mark_price)
+    end
+
+    test "long taker partially fills, then the walk stops at the limit" do
+      {:ok, taker} = make_order(:open_long, "alice", stake: 30_000, entry_price: @mark_price)
+
+      cheap = rest_order(:open_short, "bob", stake: 10_000, entry_price: Decimal.new("99000"))
+
+      beyond =
+        rest_order(:open_short, "dave", stake: 10_000, entry_price: Decimal.new("103000"))
+
+      book = [cheap, beyond]
+
+      assert {:matched, [fill], residual, remaining} = Matching.match(taker, book, @mark_price)
+      assert fill.stake == 10_000
+      assert residual.remaining == 20_000
+      assert [%{pubkey: "dave", remaining: 10_000}] = remaining
+    end
+
+    test "short taker does not fill below its limit" do
+      {:ok, taker} = make_order(:open_short, "alice", entry_price: @mark_price)
+
+      book = [rest_order(:open_long, "bob", entry_price: Decimal.new("97000"))]
+
+      assert {:resting, %OrderResting{}} = Matching.match(taker, book, @mark_price)
+    end
+
+    test "short taker partially fills, then the walk stops at the limit" do
+      {:ok, taker} = make_order(:open_short, "alice", stake: 30_000, entry_price: @mark_price)
+
+      high = rest_order(:open_long, "bob", stake: 10_000, entry_price: Decimal.new("101000"))
+      at_limit = rest_order(:open_long, "charlie", stake: 10_000, entry_price: @mark_price)
+      below = rest_order(:open_long, "dave", stake: 10_000, entry_price: Decimal.new("99000"))
+      book = [high, at_limit, below]
+
+      assert {:matched, fills, residual, remaining} = Matching.match(taker, book, @mark_price)
+      assert length(fills) == 2
+      assert residual.remaining == 10_000
+      assert [%{pubkey: "dave", remaining: 10_000}] = remaining
+    end
+
+    test "long taker receives price improvement below its limit" do
+      {:ok, taker} = make_order(:open_long, "alice", entry_price: Decimal.new("101000"))
+      book = [rest_order(:open_short, "bob", entry_price: @mark_price)]
+
+      assert {:matched, [event], nil, []} = Matching.match(taker, book, @mark_price)
+      assert Decimal.compare(event.match_price, @mark_price) == :eq
+    end
+  end
+
+  # --- Skipped Makers Stay on Book ---
+
+  describe "skipped makers stay on book" do
+    test "slippage-skipped maker remains on the book" do
+      {:ok, taker} = make_order(:open_long, "alice", stake: 10_000, entry_price: @mark_price)
+
+      stale = rest_order(:open_short, "bob", stake: 10_000, entry_price: Decimal.new("90000"))
+      good = rest_order(:open_short, "charlie", stake: 10_000, entry_price: @mark_price)
+      book = [stale, good]
+
+      assert {:matched, [event], nil, remaining} = Matching.match(taker, book, @mark_price)
+      assert event.maker_order.pubkey == "charlie"
+      assert [%{pubkey: "bob", remaining: 10_000}] = remaining
+    end
+
+    test "dust-skipped maker remains on the book after a partial fill" do
+      {:ok, taker} = make_order(:open_long, "alice", stake: 10_500, entry_price: @mark_price)
+
+      first = rest_order(:open_short, "bob", stake: 10_000, entry_price: Decimal.new("99999"))
+      big = rest_order(:open_short, "charlie", stake: 50_000, entry_price: @mark_price)
+      book = [first, big]
+
+      assert {:matched, [fill], residual, remaining} = Matching.match(taker, book, @mark_price)
+      assert fill.stake == 10_000
+      assert residual.remaining == 500
+      assert [%{pubkey: "charlie", remaining: 50_000}] = remaining
+    end
+  end
+
+  # --- FOK Atomicity ---
+
+  describe "FOK atomicity" do
+    test "rejected when liquidity within the slippage band sits beyond the limit" do
+      {:ok, taker} =
+        make_order(:open_long, "alice",
+          stake: 20_000,
+          entry_price: @mark_price,
+          time_in_force: :fok
+        )
+
+      at_limit = rest_order(:open_short, "bob", stake: 10_000, entry_price: @mark_price)
+
+      beyond =
+        rest_order(:open_short, "charlie", stake: 10_000, entry_price: Decimal.new("103000"))
+
+      book = [at_limit, beyond]
+
+      assert {:rejected, %OrderRejected{reason: :insufficient_liquidity}, returned} =
+               Matching.match(taker, book, @mark_price)
+
+      assert [%{pubkey: "bob", remaining: 10_000}, %{pubkey: "charlie", remaining: 10_000}] =
+               returned
+    end
+
+    test "killed atomically when the walk cannot consume the full taker" do
+      {:ok, taker} =
+        make_order(:open_long, "alice",
+          stake: 10_500,
+          entry_price: @mark_price,
+          time_in_force: :fok
+        )
+
+      book = [
+        rest_order(:open_short, "bob", stake: 10_000, entry_price: Decimal.new("99999")),
+        rest_order(:open_short, "charlie", stake: 10_000, entry_price: @mark_price)
+      ]
+
+      assert {:rejected, %OrderRejected{reason: :insufficient_liquidity}, returned} =
+               Matching.match(taker, book, @mark_price)
+
+      assert [%{remaining: 10_000}, %{remaining: 10_000}] = returned
+    end
+  end
+
+  # --- Post-Only Price Crossing ---
+
+  describe "post-only price crossing" do
+    test "rests when the order does not cross the book" do
+      {:ok, taker} =
+        make_order(:open_long, "alice",
+          entry_price: Decimal.new("99000"),
+          time_in_force: :post_only
+        )
+
+      book = [rest_order(:open_short, "bob", entry_price: @mark_price)]
+
+      assert {:resting, %OrderResting{}} = Matching.match(taker, book, @mark_price)
+    end
+
+    test "rests when the only crossing maker fails slippage" do
+      {:ok, taker} =
+        make_order(:open_long, "alice", entry_price: @mark_price, time_in_force: :post_only)
+
+      book = [rest_order(:open_short, "bob", entry_price: Decimal.new("90000"))]
+
+      assert {:resting, %OrderResting{}} = Matching.match(taker, book, @mark_price)
+    end
+  end
+
+  # --- Mid-Walk Errors ---
+
+  describe "mid-walk errors" do
+    test "error after a committed fill is logged and the maker stays on the book" do
+      {:ok, taker} = Order.market_short("alice", 20_000, 100)
+
+      good = rest_order(:open_long, "bob", stake: 10_000, entry_price: @mark_price)
+
+      broken = %{rest_order(:open_long, "chuck", stake: 10_000) | entry_price: Decimal.new("0")}
+
+      book = [good, broken]
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:matched, [fill], nil, remaining} = Matching.match(taker, book, @mark_price)
+          assert Decimal.compare(fill.match_price, @mark_price) == :eq
+          assert [%{pubkey: "chuck", remaining: 10_000}] = remaining
+        end)
+
+      assert log =~ "entry_price_not_positive"
     end
   end
 
@@ -1233,7 +1418,9 @@ defmodule Bookie.Futures.MatchingTest do
     end
 
     test "summarizes multiple fills across price levels" do
-      {:ok, taker} = make_order(:open_long, "alice", stake: 20_000)
+      # Limit covers both asks (limit orders never fill past their price)
+      {:ok, taker} =
+        make_order(:open_long, "alice", stake: 20_000, entry_price: Decimal.new("100200"))
 
       book = [
         rest_order(:open_short, "bob", stake: 10_000, entry_price: Decimal.new("100100")),
@@ -1550,7 +1737,9 @@ defmodule Bookie.Futures.MatchingTest do
     end
 
     test "calculates volume-weighted average across price levels" do
-      {:ok, taker} = make_order(:open_long, "alice", stake: 30_000)
+      # Limit covers both asks (limit orders never fill past their price)
+      {:ok, taker} =
+        make_order(:open_long, "alice", stake: 30_000, entry_price: Decimal.new("100300"))
 
       book = [
         rest_order(:open_short, "bob", stake: 10_000, entry_price: Decimal.new("100000")),

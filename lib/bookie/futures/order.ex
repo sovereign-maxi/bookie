@@ -203,7 +203,8 @@ defmodule Bookie.Futures.Order do
          :ok <- validate_open_params(attrs),
          :ok <- validate_time_in_force(attrs[:time_in_force]),
          :ok <- validate_expires_at(attrs[:time_in_force], attrs[:expires_at]),
-         :ok <- validate_trigger(attrs[:trigger_price], attrs[:trigger_condition]) do
+         :ok <- validate_trigger(attrs[:trigger_price], attrs[:trigger_condition]),
+         :ok <- validate_market_tif(attrs[:order_type], attrs[:time_in_force]) do
       liquidation_price = calculate_liquidation_price(attrs)
 
       id_fn = attrs[:id_fn] || (&generate_id/0)
@@ -562,6 +563,11 @@ defmodule Bookie.Futures.Order do
   defp validate_time_in_force(nil), do: :ok
   defp validate_time_in_force(tif) when tif in @valid_tifs, do: :ok
   defp validate_time_in_force(_invalid), do: {:error, :invalid_time_in_force}
+
+  # Market orders are implicitly IOC — they must never rest on the book.
+  defp validate_market_tif(:market, :ioc), do: :ok
+  defp validate_market_tif(:market, _tif), do: {:error, :market_order_must_be_ioc}
+  defp validate_market_tif(_order_type, _tif), do: :ok
 
   defp validate_expires_at(:gtd, nil), do: {:error, :expires_at_required}
   defp validate_expires_at(:gtd, %DateTime{}), do: :ok
