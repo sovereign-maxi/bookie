@@ -25,7 +25,6 @@ defmodule Bookie.MixProject do
 
   defp deps do
     [
-      {:core, path: "../core"},
       {:decimal, "~> 3.0"},
       {:jason, "~> 1.4"},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
